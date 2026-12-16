@@ -109,15 +109,15 @@ class ChromeWebStoreSource(CrxSource):
         self.product_version = product_version
 
     def fetch(self, request: CrxRequest, http: HttpClient) -> FetchedCrx:
-        # The endpoint accepts v= but ignores it for extensions whose publisher
-        # removed older files; the downloader verifies the version, so a
-        # mismatch is reported instead of recorded as success.
+        # ``v=`` must not be sent: the endpoint answers 204 with an empty body
+        # when the requested version equals the current one, which is exactly
+        # the "port the release we just shipped" case.  Without ``v`` it always
+        # serves the current CRX and the downloader verifies the version.
         query = urllib.parse.urlencode({
             'response': 'redirect',
             'prodversion': self.product_version,
             'acceptformat': 'crx2,crx3',
-            'x': f'id={request.extension_id}' + (
-                f'&v={request.version}' if request.version else '') + '&uc',
+            'x': f'id={request.extension_id}&uc',
         })
         response = http.get(f'{self.endpoint}?{query}')
         return FetchedCrx(response.data, response.url, self.name)

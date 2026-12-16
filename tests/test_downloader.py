@@ -181,14 +181,19 @@ class ChromeWebStoreSourceTests(unittest.TestCase):
         self.assertIn(f'x=id%3D{EXTENSION_ID}%26uc', url)
         self.assertIn('acceptformat=crx2%2Ccrx3', url)
 
-    def test_url_requests_a_version_when_asked(self):
+    def test_url_never_requests_a_version(self):
+        # ``v=`` makes the endpoint answer 204 with an empty body when the
+        # requested version is the current one, which is exactly the case when
+        # porting the release that was just published.  The version is verified
+        # after the download instead.
         http = FakeHttp({})
         try:
             ChromeWebStoreSource().fetch(
-                CrxRequest(EXTENSION_ID, ExtensionVersion.parse('2.14.10')), http)
+                CrxRequest(EXTENSION_ID, ExtensionVersion.parse('2.15.2')), http)
         except DownloadError:
             pass
-        self.assertIn('%26v%3D2.14.10%26uc', http.calls[0])
+        self.assertNotIn('v=', http.calls[0])
+        self.assertIn(f'x=id%3D{EXTENSION_ID}%26uc', http.calls[0])
 
 
 class Crx4ChromeSourceTests(unittest.TestCase):

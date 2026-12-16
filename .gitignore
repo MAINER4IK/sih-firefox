@@ -1,0 +1,55 @@
+# Generated package and release artifacts
+firefox-ext/
+firefox-ext-debug/
+artifacts/
+web-ext-artifacts/
+artifacts-debug/
+
+# Downloaded CRX packages and per-version source/build trees.
+# versions/history.json is the tracked record; the packages are not.
+downloads/
+versions/*.crx
+versions/*/chrome-src/
+versions/*/firefox-ext/
+versions/*/artifacts/
+
+# Test/dev harness data: Firefox profiles, logs, captures, downloaded packages
+dev/dev/
+dev/firefox-ext-debug/
+dev/artifacts-debug/
+dev/bidi-out/
+dev/*.log
+dev/*.jsonl
+dev/chrome-ext.zip
+dev/lint.json
+dev/bidi-ready
+dev/bidi-cmd.jsonl
+dev/bidi-events.jsonl
+dev/probe.jsonl
+dev/bidi-ready
+
+# Lint/build output
+web-ext-lint.json
+web-ext-lint.tmp.json
+web-ext-lint.stderr.txt
+
+# Python and Node leftovers
+__pycache__/
+*.pyc
+*.pyo
+.venv/
+venv/
+*.egg-info/
+build/
+dist/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+node_modules/
+
+# OS/editor noise
+.DS_Store
+Thumbs.db
+*.swp

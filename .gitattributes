@@ -1,0 +1,3 @@
+# Byte-exact checkout: the Chrome sources are copied as-is and the build is
+# verified by SHA-256, so neither CRLF conversion nor text normalisation may run.
+* -text

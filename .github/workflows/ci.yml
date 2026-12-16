@@ -1,0 +1,122 @@
+name: CI
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  SIH_EXTENSION_ID: cmeakgjggjdlcpncigglobpjbkabhmjl
+  SIH_VERSION: '2.15.2'
+  PYTHONDONTWRITEBYTECODE: '1'
+
+jobs:
+  unit:
+    name: Unit tests (Python ${{ matrix.python }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ['3.11', '3.13']
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - name: Fast suite (no upstream package needed)
+        env:
+          SIH_SKIP_SLOW_TESTS: '1'
+        run: python -m unittest discover -s tests -p "test_*.py" -v
+
+  reference:
+    name: Reference build, lint and AMO package
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Cache the upstream CRX
+        uses: actions/cache@v4
+        with:
+          path: downloads
+          key: crx-${{ env.SIH_EXTENSION_ID }}-${{ env.SIH_VERSION }}
+
+      - name: Fetch the official Chrome package
+        run: |
+          python -m sih_firefox fetch "$SIH_EXTENSION_ID" \
+            --version "$SIH_VERSION" --keep-build --verbose
+
+      - name: Fail when upstream has moved past the pinned version
+        run: |
+          python - <<'PY'
+          import json, os, pathlib, sys
+          version = os.environ['SIH_VERSION']
+          manifest = pathlib.Path(f'versions/{version}/chrome-src/manifest.json')
+          if not manifest.is_file():
+              print(f'::error::versions/{version}/chrome-src is missing; the upstream release moved on. '
+                    f'Port the new version (docs/versions.md) and bump SIH_VERSION in this workflow.')
+              sys.exit(1)
+          print('fetched', json.loads(manifest.read_text(encoding='utf-8'))['version'])
+          PY
+
+      - name: Full suite against the reference build
+        run: |
+          cp -r "versions/$SIH_VERSION/chrome-src" chrome-src
+          cp -r "versions/$SIH_VERSION/firefox-ext" firefox-ext
+          python -m unittest discover -s tests -p "test_*.py" -v
+
+      - name: Determinism and manifest invariants
+        run: node tests/verify-build.mjs
+
+      - name: Package the extension (zip integrity only, not uploaded)
+        run: |
+          python dev/mkxpi.py firefox-ext "$RUNNER_TEMP/sih.xpi"
+          python - <<'PY'
+          import json, os, zipfile
+          path = os.path.join(os.environ['RUNNER_TEMP'], 'sih.xpi')
+          with zipfile.ZipFile(path) as archive:
+              names = archive.namelist()
+              manifest = json.loads(archive.read('manifest.json'))
+          assert manifest['version'] == os.environ['SIH_VERSION'], manifest['version']
+          assert 'html/tradeoffers.html' in names
+          print(f'xpi: {len(names)} files, {os.path.getsize(path)} bytes')
+          PY
+
+      - name: Lint the canonical build (expects exactly 2 FILE_TOO_LARGE)
+        run: |
+          npx --yes web-ext@10.10.0 lint --source-dir firefox-ext \
+            --output json > "$RUNNER_TEMP/lint.json" || true
+          python - <<'PY'
+          import json, os
+          report = json.load(open(os.path.join(os.environ['RUNNER_TEMP'], 'lint.json'), encoding='utf-8'))
+          errors = report.get('errors', [])
+          codes = sorted(error.get('code') for error in errors)
+          print('errors:', codes, 'warnings:', len(report.get('warnings', [])))
+          assert codes == ['FILE_TOO_LARGE', 'FILE_TOO_LARGE'], codes
+          PY
+
+      - name: AMO variant (0 lint errors, no text file above 5 MB)
+        run: |
+          python dev/amo_build.py
+          python - <<'PY'
+          import os, pathlib, zipfile
+          archives = sorted(pathlib.Path('artifacts/amo').glob('*-amo.zip'))
+          assert archives, 'amo archive missing'
+          archive = archives[-1]
+          with zipfile.ZipFile(archive) as bundle:
+              too_big = [name for name in bundle.namelist()
+                         if name.endswith('.json') and bundle.getinfo(name).file_size > 5 * 1024 * 1024]
+              bins = [name for name in bundle.namelist() if name.endswith('.bin')]
+          assert not too_big, too_big
+          assert bins, 'renamed .bin payloads missing'
+          print(f'{archive.name}: {len(bins)} .bin payloads, {archive.stat().st_size} bytes')
+          PY

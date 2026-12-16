@@ -1,0 +1,67 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "sih-firefox"
+version = "2.15.2"
+description = "Reproducible Firefox MV3 port builder for Steam Inventory Helper."
+readme = "README.md"
+requires-python = ">=3.11"
+license = "MIT"
+license-files = ["LICENSE"]
+authors = [{ name = "SIH-Firefox contributors" }]
+keywords = [
+    "firefox",
+    "webextension",
+    "manifest-v3",
+    "chrome-extension",
+    "steam",
+    "port",
+]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Environment :: Console",
+    "Intended Audience :: Developers",
+    "License :: OSI Approved :: MIT License",
+    "Operating System :: OS Independent",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
+    "Topic :: Software Development :: Build Tools",
+]
+dependencies = []
+
+[project.optional-dependencies]
+# The test suite uses only the standard library.  These are optional helpers
+# for local development.
+dev = [
+    "ruff>=0.9",
+]
+
+[project.scripts]
+sih-firefox = "sih_firefox.cli:main"
+
+[tool.setuptools]
+include-package-data = false
+
+[tool.setuptools.packages.find]
+include = ["sih_firefox*"]
+
+[tool.ruff]
+target-version = "py311"
+line-length = 100
+extend-exclude = ["chrome-src", "firefox-ext", "versions", "downloads", "dev"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "SIM"]
+
+[tool.ruff.format]
+quote-style = "single"
+
+[tool.pyright]
+pythonVersion = "3.11"
+include = ["sih_firefox", "tests", "port.py"]
+exclude = ["chrome-src", "firefox-ext", "versions", "downloads", "dev"]

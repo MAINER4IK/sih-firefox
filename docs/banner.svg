@@ -1,0 +1,92 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="320" viewBox="0 0 1200 320" role="img" aria-labelledby="title desc">
+  <title id="title">SIH-Firefox — Steam Inventory Helper ported to Firefox</title>
+  <desc id="desc">Original banner: an inventory crate mark next to the project name and build facts.</desc>
+
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#0b1220"/>
+      <stop offset="0.55" stop-color="#111c31"/>
+      <stop offset="1" stop-color="#0b1220"/>
+    </linearGradient>
+    <linearGradient id="ember" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#fbbf24"/>
+      <stop offset="0.55" stop-color="#f97316"/>
+      <stop offset="1" stop-color="#ea580c"/>
+    </linearGradient>
+    <linearGradient id="faceTop" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#fbbf24" stop-opacity="0.95"/>
+      <stop offset="1" stop-color="#f59e0b" stop-opacity="0.65"/>
+    </linearGradient>
+    <linearGradient id="faceLeft" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#ea580c" stop-opacity="0.95"/>
+      <stop offset="1" stop-color="#c2410c" stop-opacity="0.80"/>
+    </linearGradient>
+    <linearGradient id="faceRight" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#f97316" stop-opacity="0.90"/>
+      <stop offset="1" stop-color="#9a3412" stop-opacity="0.85"/>
+    </linearGradient>
+    <radialGradient id="glow" cx="0.18" cy="0.35" r="0.55">
+      <stop offset="0" stop-color="#f97316" stop-opacity="0.20"/>
+      <stop offset="1" stop-color="#f97316" stop-opacity="0"/>
+    </radialGradient>
+    <pattern id="grid" width="32" height="32" patternUnits="userSpaceOnUse">
+      <path d="M32 0H0V32" fill="none" stroke="#7c8aa5" stroke-opacity="0.10" stroke-width="1"/>
+    </pattern>
+    <clipPath id="frame">
+      <rect x="0" y="0" width="1200" height="320" rx="28"/>
+    </clipPath>
+  </defs>
+
+  <g clip-path="url(#frame)">
+    <rect width="1200" height="320" fill="url(#bg)"/>
+    <rect width="1200" height="320" fill="url(#grid)"/>
+    <rect width="1200" height="320" fill="url(#glow)"/>
+
+    <!-- inventory crate mark -->
+    <g transform="translate(76 62)">
+      <rect x="0" y="0" width="196" height="196" rx="44" fill="#0f1a2c" stroke="#f97316" stroke-opacity="0.35" stroke-width="2"/>
+      <g transform="translate(34 30)">
+        <!-- isometric crate: top, left, right faces -->
+        <path d="M64 0 128 34 64 68 0 34Z" fill="url(#faceTop)" stroke="#fde68a" stroke-opacity="0.55" stroke-width="2" stroke-linejoin="round"/>
+        <path d="M0 34 64 68V136L0 102Z" fill="url(#faceLeft)" stroke="#fdba74" stroke-opacity="0.40" stroke-width="2" stroke-linejoin="round"/>
+        <path d="M128 34 64 68V136L128 102Z" fill="url(#faceRight)" stroke="#fdba74" stroke-opacity="0.35" stroke-width="2" stroke-linejoin="round"/>
+        <!-- slot lines on the front faces -->
+        <path d="M16 46 52 65M16 64 52 83M16 82 52 101" stroke="#7c2d12" stroke-opacity="0.65" stroke-width="4" stroke-linecap="round"/>
+        <path d="M112 46 76 65M112 64 76 83M112 82 76 101" stroke="#7c2d12" stroke-opacity="0.65" stroke-width="4" stroke-linecap="round"/>
+        <!-- lid seam -->
+        <path d="M0 34 64 68 128 34" fill="none" stroke="#fffbeb" stroke-opacity="0.55" stroke-width="2"/>
+      </g>
+    </g>
+
+    <!-- wordmark -->
+    <text x="318" y="112" font-family="Segoe UI, Inter, system-ui, -apple-system, sans-serif" font-size="34" font-weight="600" fill="#94a3b8" letter-spacing="7">SIH · FIREFOX</text>
+    <text x="316" y="178" font-family="Segoe UI, Inter, system-ui, -apple-system, sans-serif" font-size="54" font-weight="700" fill="#f8fafc" letter-spacing="-0.5">Steam Inventory Helper</text>
+    <text x="318" y="220" font-family="Segoe UI, Inter, system-ui, -apple-system, sans-serif" font-size="24" font-weight="400" fill="#cbd5e1">A reproducible Firefox MV3 port built from the published Chrome package</text>
+
+    <!-- fact chips -->
+    <g font-family="Segoe UI, Inter, system-ui, -apple-system, sans-serif" font-size="18" font-weight="600">
+      <g transform="translate(318 246)">
+        <rect width="128" height="36" rx="18" fill="#172033" stroke="#f97316" stroke-opacity="0.45"/>
+        <text x="64" y="24" text-anchor="middle" fill="#fdba74">CRX2 / CRX3</text>
+      </g>
+      <g transform="translate(458 246)">
+        <rect width="150" height="36" rx="18" fill="#172033" stroke="#38bdf8" stroke-opacity="0.35"/>
+        <text x="75" y="24" text-anchor="middle" fill="#7dd3fc">Reproducible</text>
+      </g>
+      <g transform="translate(620 246)">
+        <rect width="118" height="36" rx="18" fill="#172033" stroke="#4ade80" stroke-opacity="0.30"/>
+        <text x="59" y="24" text-anchor="middle" fill="#86efac">120 tests</text>
+      </g>
+    </g>
+
+    <!-- right side version plate -->
+    <g transform="translate(1010 244)">
+      <rect width="130" height="40" rx="20" fill="#0f1a2c" stroke="#334155"/>
+      <text x="65" y="26" text-anchor="middle" font-family="Segoe UI, Inter, system-ui, sans-serif" font-size="17" font-weight="600" fill="#e2e8f0">SIH 2.15.0</text>
+    </g>
+
+    <!-- accent line -->
+    <rect x="76" y="286" width="1048" height="2" rx="1" fill="url(#ember)" opacity="0.55"/>
+    <text x="1124" y="300" text-anchor="end" font-family="Segoe UI, Inter, system-ui, sans-serif" font-size="15" fill="#64748b">unofficial port · build tooling MIT</text>
+  </g>
+</svg>

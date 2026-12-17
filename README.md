@@ -88,21 +88,35 @@ python -m sih_firefox build --src versions/2.15.2/chrome-src --out firefox-ext
 
 Требуется **Python 3.11+**. Зависимостей нет — только стандартная библиотека.
 
-**Что распространяется, а что нет.** Публичный репозиторий содержит инструменты
-порта под MIT (`sih_firefox/`, `port.py`, `firefox-assets/`, `tests/`, `docs/`).
-Распакованный Chrome-пакет SIH, собранный `firefox-ext/` и XPI **не
-публикуются**: это сторонний код, права на распространение которого у порта
-нет — сборка скачивает официальный пакет у Google и применяет патчи на месте.
-По той же причине релизы GitHub содержат архив инструментов, а не `.xpi`.
+**Что распространяется, а что нет.** В репозитории — инструменты порта под MIT
+(`sih_firefox/`, `port.py`, `firefox-assets/`, `tests/`, `docs/`). Собранные
+расширения (`firefox-ext/`, XPI/ZIP) в git не коммитятся: они публикуются в
+[GitHub Releases](https://github.com/MAINER4IK/sih-firefox/releases) — текущий
+релиз собирает CI из официального CRX, исторические версии — из
+`versions/<ver>/chrome-src` (Chrome Web Store отдаёт только актуальную сборку).
+Публикация сборок согласована с правообладателем Steam Inventory Helper.
 
-Готовый XPI собирается локально: `python -m sih_firefox build --src chrome-src
+Готовый XPI можно собрать и локально: `python -m sih_firefox build --src chrome-src
 --out firefox-ext` и `python dev/mkxpi.py firefox-ext artifacts/steam_inventory_helper-<ver>.xpi`
 (локальная сборка, не подписана). Исторические версии 1.7.4, 1.7.5.2, 1.7.5.3,
-2.3.3, 2.4.15, 2.10.6, 2.11.10 и 2.11.9 собираются так же из
-`versions/<ver>/chrome-src`; детерминизм, SHA-256 и результаты lint — в
+2.3.3, 2.4.15, 2.10.6, 2.11.10, 2.11.9, 2.14.10, 2.15.0 и 2.15.1 собираются так же
+из `versions/<ver>/chrome-src`, их XPI есть в соответствующих релизах;
+детерминизм, SHA-256 и результаты lint — в
 [`docs/versions.md`](docs/versions.md). Постоянная установка требует отключённой
 проверки подписей (Developer Edition / Nightly / ESR); подробнее — в
 [`docs/versions.md`](docs/versions.md) и [`FIREFOX-PORT.md`](FIREFOX-PORT.md).
+
+## Релизы
+
+| Релиз | Что внутри |
+| --- | --- |
+| `v2.15.2` | инструменты 2.15.2; XPI собирает CI из текущего CRX |
+| `v2.15.1`, `v2.15.0`, `v2.14.10` | XPI/ZIP + SHA256SUMS, собранные из `versions/<ver>/chrome-src` |
+| `v2.11.10`, `v2.11.9`, `v2.10.6`, `v2.4.15`, `v2.3.3` | то же для старых линий |
+| `v1.7.5.3`, `v1.7.5.2`, `v1.7.4` | MV2-сборки, структурный порт |
+
+Тег каждой версии отмечает портированную сборку апстрима; дерево инструментов в
+репозитории — текущее.
 
 ## Команды
 

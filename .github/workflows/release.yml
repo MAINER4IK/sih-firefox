@@ -1,0 +1,113 @@
+name: Release
+
+# Historical tags (v1.7.x, v2.3.3 …) are published with prebuilt assets: the
+# Chrome Web Store only serves the current release, so those XPIs are produced
+# locally from versions/<ver>/chrome-src and uploaded by dev/make_releases.py.
+# This workflow builds the current release (or a manual dispatch) from the
+# official CRX and attaches XPI + ZIP + SHA256SUMS.
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'SIH version to build (must be the current Chrome Web Store release)'
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+env:
+  SIH_EXTENSION_ID: cmeakgjggjdlcpncigglobpjbkabhmjl
+  GH_TOKEN: ${{ github.token }}
+
+jobs:
+  build-release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.12'
+
+      - name: Resolve the version and the tag
+        id: meta
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            version="${{ inputs.version }}"
+          else
+            version="${{ github.event.release.tag_name }}"
+            version="${version#v}"
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "tag=v$version" >> "$GITHUB_OUTPUT"
+          echo "building SIH $version (tag v$version)"
+
+      - name: Skip when the release already carries an XPI
+        id: assets
+        run: |
+          tag="${{ steps.meta.outputs.tag }}"
+          set +e
+          existing=$(gh release view "$tag" --repo "$GITHUB_REPOSITORY" \
+            --json assets --jq '.assets[].name' 2>/dev/null)
+          status=$?
+          set -e
+          if [ $status -ne 0 ]; then
+            echo "::error::release $tag not found"
+            exit 1
+          fi
+          echo "existing assets: ${existing:-none}"
+          if printf '%s\n' "$existing" | grep -q '\.xpi$'; then
+            echo "has_xpi=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "has_xpi=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Fetch the official package (current release only)
+        id: fetch
+        if: steps.assets.outputs.has_xpi != 'true'
+        run: |
+          version="${{ steps.meta.outputs.version }}"
+          if python -m sih_firefox fetch "$SIH_EXTENSION_ID" \
+              --version "$version" --keep-build --verbose; then
+            echo "ok=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "ok=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::SIH $version is not the current Chrome Web Store release; \
+          historical builds are published from local sources (see README)."
+          fi
+
+      - name: Build XPI and ZIP
+        if: steps.assets.outputs.has_xpi != 'true' && steps.fetch.outputs.ok == 'true'
+        run: |
+          version="${{ steps.meta.outputs.version }}"
+          python -m sih_firefox build --src "versions/$version/chrome-src" --out firefox-ext
+          python dev/mkxpi.py firefox-ext "steam_inventory_helper-$version.xpi"
+          cp "steam_inventory_helper-$version.xpi" "steam_inventory_helper-$version.zip"
+          sha256sum "steam_inventory_helper-$version.xpi" "steam_inventory_helper-$version.zip" \
+            > "SHA256SUMS-$version.txt"
+          cat "SHA256SUMS-$version.txt"
+          python - <<'PY'
+          import json, os, zipfile
+          version = os.environ['VERSION']
+          with zipfile.ZipFile(f'steam_inventory_helper-{version}.xpi') as archive:
+              manifest = json.loads(archive.read('manifest.json'))
+              files = len(archive.namelist())
+          assert manifest['version'] == version, manifest['version']
+          print(f'xpi: {files} files, version {version}')
+          PY
+        env:
+          VERSION: ${{ steps.meta.outputs.version }}
+
+      - name: Attach the assets to the release
+        if: steps.assets.outputs.has_xpi != 'true' && steps.fetch.outputs.ok == 'true'
+        run: |
+          version="${{ steps.meta.outputs.version }}"
+          tag="${{ steps.meta.outputs.tag }}"
+          gh release upload "$tag" \
+            "steam_inventory_helper-$version.xpi" \
+            "steam_inventory_helper-$version.zip" \
+            "SHA256SUMS-$version.txt" \
+            --repo "$GITHUB_REPOSITORY" --clobber

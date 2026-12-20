@@ -125,21 +125,6 @@ jobs:
               | tee -a "$GITHUB_STEP_SUMMARY"
           fi
 
-      - name: Fetch the pinned baseline source for comparison
-        if: >-
-          steps.probe.outputs.update == 'true' &&
-          steps.tracked.outputs.number == ''
-        env:
-          CURRENT_VERSION: ${{ steps.probe.outputs.current }}
-        run: |
-          set -euo pipefail
-          if [ ! -d "versions/$CURRENT_VERSION/chrome-src" ]; then
-            python -m sih_firefox fetch "$SIH_EXTENSION_ID" \
-              --version "$CURRENT_VERSION" \
-              || echo "baseline fetch failed; tree-diff will be skipped" \
-                 | tee baseline-error.txt
-          fi
-
       - name: Fetch and port the new release
         if: >-
           steps.probe.outputs.update == 'true' &&
@@ -151,23 +136,56 @@ jobs:
           python -m sih_firefox fetch "$SIH_EXTENSION_ID" \
             --version "$NEW_VERSION" --keep-build 2>&1 | tee fetch.log
 
-      - name: Compare the source trees
+      - name: Compare the source tree with the reference snapshot
         if: >-
           steps.probe.outputs.update == 'true' &&
           steps.tracked.outputs.number == ''
         env:
           NEW_VERSION: ${{ steps.probe.outputs.latest }}
-          CURRENT_VERSION: ${{ steps.probe.outputs.current }}
         run: |
           set -euo pipefail
-          if [ -d "versions/$CURRENT_VERSION/chrome-src" ]; then
-            python dev/tree-diff.py \
-              "versions/$CURRENT_VERSION/chrome-src" \
-              "versions/$NEW_VERSION/chrome-src" | tee diff.txt
-          else
-            echo "baseline versions/$CURRENT_VERSION/chrome-src is not available; tree-diff skipped" \
-              | tee diff.txt
-          fi
+          python - <<'PY' | tee diff.txt
+          import hashlib
+          import os
+          from pathlib import Path
+
+          new_version = os.environ['NEW_VERSION']
+          snapshot = Path('tests/fixtures/chrome-src.sha256')
+          old = {}
+          for line in snapshot.read_text(encoding='utf-8').splitlines():
+              if not line.strip():
+                  continue
+              digest, relative = line.split('  ', 1)
+              old[relative] = digest
+
+          root = Path('versions') / new_version / 'chrome-src'
+          new = {}
+          for path in root.rglob('*'):
+              if path.is_file():
+                  relative = path.relative_to(root).as_posix()
+                  new[relative] = (
+                      path.stat().st_size,
+                      hashlib.sha256(path.read_bytes()).hexdigest(),
+                  )
+
+          added = sorted(set(new) - set(old))
+          removed = sorted(set(old) - set(new))
+          changed = sorted(p for p in set(old) & set(new)
+                           if old[p] != new[p][1])
+          print(f'baseline snapshot: {snapshot} ({len(old)} files)')
+          print(f'new tree: versions/{new_version}/chrome-src '
+                f'({len(new)} files, {sum(size for size, _ in new.values())} bytes)')
+          print(f'added {len(added)}, removed {len(removed)}, changed {len(changed)}')
+          print('\n-- added')
+          for relative in added:
+              print(f'  + {relative}  {new[relative][0]}')
+          print('\n-- removed')
+          for relative in removed:
+              print(f'  - {relative}')
+          print('\n-- changed')
+          for relative in changed:
+              print(f'  ~ {relative}  {new[relative][0]}')
+          PY
 
       - name: Build the report
         if: >-

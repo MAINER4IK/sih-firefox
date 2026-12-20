@@ -190,7 +190,8 @@ jobs:
           print(f'- `steam_inventory_helper-{version}.zip` — тот же архив;')
           print(f'- `SHA256SUMS-{version}.txt` — контрольные суммы.\n')
           print('Это черновик (draft) релиза. Опубликуйте его, чтобы выпустить '
-                'релиз, или удалите черновик, чтобы отказаться.')
+                'релиз и автоматически отправить пакет в AMO, или удалите '
+                'черновик, чтобы отказаться.')
           PY
           url=$(gh release create "v$VERSION" --repo "$GITHUB_REPOSITORY" \
             --draft --target "${{ github.event.repository.default_branch }}" \
@@ -201,5 +202,5 @@ jobs:
             "SHA256SUMS-$VERSION.txt")
           echo "Черновик релиза v$VERSION создан: $url" \
             | tee -a "$GITHUB_STEP_SUMMARY"
-          echo "Опубликуйте черновик (Publish release) для релиза или удалите его, чтобы отказаться." \
+          echo "Опубликуйте черновик (Publish release) для релиза или удалите его, чтобы отказаться. При публикации пакет автоматически уйдёт в AMO." \
             | tee -a "$GITHUB_STEP_SUMMARY"

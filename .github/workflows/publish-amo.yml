@@ -1,0 +1,279 @@
+name: Publish to AMO
+
+# Publishing a GitHub release (or a manual dispatch) builds the AMO-compliant
+# package and source archive, then submits the version to the listed channel on
+# addons.mozilla.org. Mozilla review is asynchronous: the new version becomes
+# public on AMO after it is approved.
+#
+# Required repository secrets:
+#   AMO_API_KEY    - JWT issuer from https://addons.mozilla.org/developers/credentials/
+#   AMO_API_SECRET - JWT secret shown next to that key
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'SIH version to upload to addons.mozilla.org (must match pyproject.toml)'
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: publish-amo
+  cancel-in-progress: false
+
+env:
+  SIH_EXTENSION_ID: cmeakgjggjdlcpncigglobpjbkabhmjl
+  SIH_ADDON_GUID: sih@steaminventoryhelper.firefox
+  SIH_AMO_SLUG: steam-inventory-helper-port
+  PYTHONDONTWRITEBYTECODE: '1'
+
+jobs:
+  publish:
+    name: Build AMO package and submit listed version
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event_name == 'release' && github.event.release.tag_name || github.ref }}
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '22'
+
+      - name: Resolve the version
+        id: meta
+        env:
+          RELEASE_TAG: ${{ github.event_name == 'release' && github.event.release.tag_name || '' }}
+          INPUT_VERSION: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          if [ -n "$RELEASE_TAG" ]; then
+            version="${RELEASE_TAG#v}"
+          else
+            version="${INPUT_VERSION#v}"
+          fi
+          python - "$version" <<'PY'
+          import pathlib
+          import re
+          import sys
+          import tomllib
+
+          from sih_firefox.version import ExtensionVersion
+
+          version = sys.argv[1]
+          if not re.fullmatch(r'\d+(?:\.\d+){1,3}', version):
+              raise SystemExit(f'invalid SIH version: {version!r}')
+          ExtensionVersion.parse(version)
+          project = tomllib.loads(pathlib.Path('pyproject.toml').read_text(encoding='utf-8'))
+          pinned = project['project']['version']
+          if pinned != version:
+              raise SystemExit(
+                  f'version mismatch: tag/input is {version}, pyproject.toml is {pinned}')
+          print(f'SIH {version} matches pyproject.toml')
+          PY
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "SIH $version" | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Check AMO credentials and existing versions
+        id: amo
+        env:
+          AMO_API_KEY: ${{ secrets.AMO_API_KEY }}
+          AMO_API_SECRET: ${{ secrets.AMO_API_SECRET }}
+          VERSION: ${{ steps.meta.outputs.version }}
+        run: |
+          set -euo pipefail
+          if [ -z "$AMO_API_KEY" ] || [ -z "$AMO_API_SECRET" ]; then
+            echo "::error::AMO_API_KEY and AMO_API_SECRET repository secrets are required. Create API credentials at https://addons.mozilla.org/developers/credentials/"
+            exit 1
+          fi
+          python - <<'PY'
+          import base64
+          import hashlib
+          import hmac
+          import json
+          import os
+          import time
+          import urllib.error
+          import urllib.request
+
+          version = os.environ['VERSION']
+          guid = os.environ['SIH_ADDON_GUID']
+          api_key = os.environ['AMO_API_KEY']
+          api_secret = os.environ['AMO_API_SECRET']
+
+          def b64url(data: bytes) -> str:
+              return base64.urlsafe_b64encode(data).rstrip(b'=').decode('ascii')
+
+          now = int(time.time())
+          header = b64url(json.dumps({'alg': 'HS256', 'typ': 'JWT'}, separators=(',', ':')).encode())
+          payload = b64url(json.dumps({'iss': api_key, 'iat': now, 'exp': now + 300},
+                                      separators=(',', ':')).encode())
+          signing_input = f'{header}.{payload}'.encode('ascii')
+          signature = hmac.new(api_secret.encode('utf-8'), signing_input, hashlib.sha256).digest()
+          token = f'{header}.{payload}.{b64url(signature)}'
+
+          def get_json(url: str):
+              request = urllib.request.Request(url, headers={
+                  'Accept': 'application/json',
+                  'Authorization': f'JWT {token}',
+                  'User-Agent': 'sih-firefox-release-workflow',
+              })
+              with urllib.request.urlopen(request, timeout=60) as response:
+                  return json.load(response)
+
+          base = f'https://addons.mozilla.org/api/v5/addons/addon/{guid}'
+          try:
+              addon = get_json(base + '/')
+              versions = []
+              page = get_json(base + '/versions/?page_size=100')
+              while page:
+                  versions.extend(page.get('results', []))
+                  url = page.get('next')
+                  page = get_json(url) if url else None
+          except urllib.error.HTTPError as error:
+              detail = error.read().decode('utf-8', 'replace')[:500]
+              raise SystemExit(
+                  f'AMO API request failed ({error.code}). Check AMO_API_KEY/AMO_API_SECRET '
+                  f'and author access to {guid}: {detail}')
+          current = (addon.get('current_version') or {}).get('version')
+          summary = sorted((item.get('version'), item.get('status')) for item in versions)
+          print(f'add-on: {addon.get("slug")} ({addon.get("status")})')
+          print(f'current public version: {current}')
+          print(f'all visible versions: {summary or "none"}')
+          exists = any(item.get('version') == version for item in versions)
+          if exists:
+              print(f'::notice::SIH {version} already exists on AMO; skipping upload.')
+              print(f'https://addons.mozilla.org/firefox/addon/{addon.get("slug")}/')
+          print(f'exists={"true" if exists else "false"}', file=open(os.environ['GITHUB_OUTPUT'], 'a', encoding='utf-8'))
+          PY
+
+      - name: Fetch and port the official package
+        if: steps.amo.outputs.exists != 'true'
+        env:
+          VERSION: ${{ steps.meta.outputs.version }}
+        run: |
+          set -euo pipefail
+          python -m sih_firefox fetch "$SIH_EXTENSION_ID" \
+            --version "$VERSION" --keep-build --verbose
+          rm -rf firefox-ext
+          cp -r "versions/$VERSION/firefox-ext" firefox-ext
+          python - <<'PY'
+          import json
+          import os
+          import pathlib
+
+          version = os.environ['VERSION']
+          expected_id = os.environ['SIH_ADDON_GUID']
+          source = json.loads(pathlib.Path(
+              f'versions/{version}/chrome-src/manifest.json').read_text(encoding='utf-8'))
+          manifest = json.loads(pathlib.Path('firefox-ext/manifest.json').read_text(encoding='utf-8'))
+          if source.get('version') != version:
+              raise SystemExit(f'fetched source version is {source.get("version")}, expected {version}')
+          if manifest.get('version') != version:
+              raise SystemExit(f'ported manifest version is {manifest.get("version")}, expected {version}')
+          gecko_id = manifest.get('browser_specific_settings', {}).get('gecko', {}).get('id')
+          if gecko_id != expected_id:
+              raise SystemExit(f'manifest gecko id is {gecko_id!r}, expected {expected_id!r}')
+          print(f'chrome-src {source["version"]}; firefox-ext {manifest["version"]} ({gecko_id})')
+          PY
+
+      - name: Build the AMO package and source archive
+        if: steps.amo.outputs.exists != 'true'
+        env:
+          VERSION: ${{ steps.meta.outputs.version }}
+        run: |
+          set -euo pipefail
+          python dev/amo_package.py
+          python - <<'PY'
+          import json
+          import os
+          import pathlib
+          import zipfile
+
+          version = os.environ['VERSION']
+          root = pathlib.Path('artifacts/amo')
+          package = root / f'steam_inventory_helper-{version}-amo.zip'
+          source = root / f'steam_inventory_helper-{version}-source.zip'
+          extracted = root / f'steam_inventory_helper-{version}' / 'manifest.json'
+          for path in (package, source, extracted):
+              if not path.is_file():
+                  raise SystemExit(f'missing AMO artifact: {path}')
+          with zipfile.ZipFile(package) as archive:
+              manifest = json.loads(archive.read('manifest.json'))
+              too_big = [name for name in archive.namelist()
+                         if name.endswith('.json')
+                         and archive.getinfo(name).file_size > 5 * 1024 * 1024]
+          if manifest.get('version') != version:
+              raise SystemExit(f'AMO package version is {manifest.get("version")}, expected {version}')
+          if too_big:
+              raise SystemExit(f'JSON payloads above 5 MB: {too_big}')
+          print(f'package: {package.name} ({package.stat().st_size} bytes)')
+          print(f'source: {source.name} ({source.stat().st_size} bytes)')
+          PY
+
+      - name: Lint the AMO package
+        if: steps.amo.outputs.exists != 'true'
+        env:
+          VERSION: ${{ steps.meta.outputs.version }}
+        run: |
+          set -euo pipefail
+          npx --yes web-ext@10.10.0 lint \
+            --source-dir "artifacts/amo/steam_inventory_helper-$VERSION" \
+            --output json > "$RUNNER_TEMP/amo-lint.json" || true
+          python - <<'PY'
+          import json
+          import os
+          import pathlib
+
+          report = json.loads(pathlib.Path(
+              os.environ['RUNNER_TEMP'], 'amo-lint.json').read_text(encoding='utf-8'))
+          errors = report.get('errors', [])
+          print(f'AMO lint: {len(errors)} errors, {len(report.get("warnings", []))} warnings')
+          if errors:
+              print(json.dumps(errors, indent=2, ensure_ascii=False))
+              raise SystemExit('AMO package has lint errors')
+          PY
+
+      - name: Submit the listed version to addons.mozilla.org
+        if: steps.amo.outputs.exists != 'true'
+        env:
+          AMO_API_KEY: ${{ secrets.AMO_API_KEY }}
+          AMO_API_SECRET: ${{ secrets.AMO_API_SECRET }}
+          VERSION: ${{ steps.meta.outputs.version }}
+        run: |
+          set -euo pipefail
+          npx --yes web-ext@10.10.0 sign \
+            --source-dir "artifacts/amo/steam_inventory_helper-$VERSION" \
+            --artifacts-dir artifacts/amo-signed \
+            --channel listed \
+            --upload-source-code "artifacts/amo/steam_inventory_helper-$VERSION-source.zip" \
+            --api-key "$AMO_API_KEY" \
+            --api-secret "$AMO_API_SECRET" \
+            --approval-timeout 0 \
+            --no-input
+          {
+            echo ""
+            echo "### AMO: SIH $VERSION submitted"
+            echo "- Channel: \`listed\`; review is asynchronous, the version becomes public after Mozilla approves it."
+            echo "- Developer Hub: https://addons.mozilla.org/en-US/developers/addon/$SIH_AMO_SLUG/versions/"
+            echo "- Public listing: https://addons.mozilla.org/firefox/addon/$SIH_AMO_SLUG/"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload AMO artifacts
+        if: always() && steps.amo.outputs.exists != 'true'
+        uses: actions/upload-artifact@v7
+        with:
+          name: amo-${{ steps.meta.outputs.version }}
+          path: |
+            artifacts/amo/
+            artifacts/amo-signed/
+          if-no-files-found: ignore
+          retention-days: 14

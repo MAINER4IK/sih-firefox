@@ -206,3 +206,19 @@ Chrome build does).
 8. Приложить пакет + исходники, вставить reviewer notes (п. 7).
 9. Отправить и дождаться подписи; после публикации обновления идут через AMO
    (id `sih@steaminventoryhelper.firefox`), локальные XPI больше не нужны.
+
+## 9. Автозагрузка в AMO (GitHub Actions)
+
+После публикации GitHub-релиза (`release: published`) workflow `Publish to AMO`
+собирает AMO-вариант и архив исходников, проверяет `web-ext lint` (0 ошибок) и
+отправляет новую версию в канал `listed` через `web-ext sign` с исходниками.
+Ревью AMO асинхронное: версия появится в листинге после одобрения Мозиллой.
+
+Нужны секреты репозитория:
+
+- `AMO_API_KEY` — JWT issuer с https://addons.mozilla.org/developers/credentials/;
+- `AMO_API_SECRET` — JWT secret к этому ключу.
+
+Повторный запуск безопасен: workflow сверяет версии в AMO и пропускает уже
+загруженную. Ручной запуск: `gh workflow run publish-amo.yml -f version=<версия>`
+(версия должна совпадать с `pyproject.toml` и текущим CRX в Chrome Web Store).

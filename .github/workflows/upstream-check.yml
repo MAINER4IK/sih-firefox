@@ -2,10 +2,11 @@ name: Upstream update check
 
 # Hourly check of the Chrome Web Store release against the version pinned in
 # .github/workflows/ci.yml. When the Store serves a newer SIH build, the
-# workflow downloads it, builds the Firefox port with --keep-build, compares
-# the source tree with the pinned baseline when that baseline is retrievable,
-# and opens one tracking issue with the full report. Nothing is committed or
-# published.
+# workflow downloads it, ports it with --keep-build, builds XPI/ZIP, refreshes
+# the pinned version and reference snapshots, runs the tests and opens (or
+# updates) one pull request with the full report. Nothing is merged or
+# published automatically: merging the PR approves the update, and the
+# "Prepare release" workflow then creates a draft release for manual publish.
 
 on:
   schedule:
@@ -13,8 +14,9 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: read
-  issues: write
+  contents: write
+  pull-requests: write
+  actions: write
 
 concurrency:
   group: upstream-check
@@ -28,12 +30,15 @@ jobs:
   check:
     name: Chrome Web Store → pinned baseline
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-python@v7
         with:
           python-version: '3.12'
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '22'
 
       - name: Probe the current Chrome Web Store version
         id: probe
@@ -107,28 +112,36 @@ jobs:
           echo "SIH ${{ steps.probe.outputs.current }}, обновлений нет" \
             | tee -a "$GITHUB_STEP_SUMMARY"
 
-      - name: Check for an existing tracking issue
-        id: tracked
+      - name: Check for an existing pull request
+        id: pr
         if: steps.probe.outputs.update == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
           NEW_VERSION: ${{ steps.probe.outputs.latest }}
+          BRANCH: upstream/sih-${{ steps.probe.outputs.latest }}
         run: |
           set -euo pipefail
-          number=$(gh issue list --repo "$GITHUB_REPOSITORY" \
-            --state all --limit 1 \
-            --search "in:title \"SIH $NEW_VERSION\"" \
-            --json number --jq '.[0].number // ""')
-          echo "number=$number" >> "$GITHUB_OUTPUT"
-          if [ -n "$number" ]; then
-            echo "SIH $NEW_VERSION уже отслеживается в #$number" \
-              | tee -a "$GITHUB_STEP_SUMMARY"
+          found=$(gh pr list --repo "$GITHUB_REPOSITORY" \
+            --head "$BRANCH" --state all --limit 1 \
+            --json number,state,url \
+            --jq '.[0] // empty | [.number,.state,.url] | @tsv' 2>/dev/null || true)
+          if [ -n "$found" ]; then
+            IFS=$'\t' read -r number state url <<< "$found"
+            echo "number=$number" >> "$GITHUB_OUTPUT"
+            if [ "$state" = "OPEN" ]; then
+              echo "SIH $NEW_VERSION уже предложен в PR #$number: $url" \
+                | tee -a "$GITHUB_STEP_SUMMARY"
+            else
+              echo "PR #$number для SIH $NEW_VERSION закрыт ($state): $url" \
+                | tee -a "$GITHUB_STEP_SUMMARY"
+              echo "Новый PR для этой версии не создаю." | tee -a "$GITHUB_STEP_SUMMARY"
+            fi
           fi
 
       - name: Fetch and port the new release
         if: >-
           steps.probe.outputs.update == 'true' &&
-          steps.tracked.outputs.number == ''
+          steps.pr.outputs.number == ''
         env:
           NEW_VERSION: ${{ steps.probe.outputs.latest }}
         run: |
@@ -136,10 +149,10 @@ jobs:
           python -m sih_firefox fetch "$SIH_EXTENSION_ID" \
             --version "$NEW_VERSION" --keep-build 2>&1 | tee fetch.log
 
-      - name: Compare the source tree with the reference snapshot
+      - name: Compare the source tree with the previous reference snapshot
         if: >-
           steps.probe.outputs.update == 'true' &&
-          steps.tracked.outputs.number == ''
+          steps.pr.outputs.number == ''
         env:
           NEW_VERSION: ${{ steps.probe.outputs.latest }}
         run: |
@@ -187,18 +200,105 @@ jobs:
               print(f'  ~ {relative}  {new[relative][0]}')
           PY
 
-      - name: Build the report
+      - name: Build XPI and ZIP
         if: >-
           steps.probe.outputs.update == 'true' &&
-          steps.tracked.outputs.number == ''
+          steps.pr.outputs.number == ''
+        env:
+          NEW_VERSION: ${{ steps.probe.outputs.latest }}
+        run: |
+          set -euo pipefail
+          mkdir -p artifacts/upstream
+          python dev/mkxpi.py "versions/$NEW_VERSION/firefox-ext" \
+            "artifacts/upstream/steam_inventory_helper-$NEW_VERSION.xpi"
+          cp "artifacts/upstream/steam_inventory_helper-$NEW_VERSION.xpi" \
+            "artifacts/upstream/steam_inventory_helper-$NEW_VERSION.zip"
+          (cd artifacts/upstream && sha256sum \
+            "steam_inventory_helper-$NEW_VERSION.xpi" \
+            "steam_inventory_helper-$NEW_VERSION.zip" \
+            > "SHA256SUMS-$NEW_VERSION.txt")
+          python - <<'PY'
+          import json
+          import os
+          import zipfile
+
+          version = os.environ['NEW_VERSION']
+          path = f'artifacts/upstream/steam_inventory_helper-{version}.xpi'
+          with zipfile.ZipFile(path) as archive:
+              manifest = json.loads(archive.read('manifest.json'))
+              files = len(archive.namelist())
+          assert manifest['version'] == version, manifest['version']
+          print(f'xpi: {files} files, version {version}')
+          PY
+
+      - name: Bump the pinned version and regenerate reference snapshots
+        if: >-
+          steps.probe.outputs.update == 'true' &&
+          steps.pr.outputs.number == ''
+        env:
+          NEW_VERSION: ${{ steps.probe.outputs.latest }}
+        run: |
+          set -euo pipefail
+          python - <<'PY'
+          import os
+          import pathlib
+          import re
+
+          new = os.environ['NEW_VERSION']
+
+          def sub(path, pattern, replacement):
+              p = pathlib.Path(path)
+              text = p.read_text(encoding='utf-8')
+              updated, count = re.subn(pattern, replacement, text, count=1)
+              if count != 1:
+                  raise SystemExit(f'{path}: expected 1 match for {pattern!r}, got {count}')
+              p.write_text(updated, encoding='utf-8', newline='\n')
+
+          sub('.github/workflows/ci.yml',
+              r"(?m)^(\s*SIH_VERSION:\s*['\"]?)[^'\"\s]+(['\"]?\s*)$",
+              lambda m: f'{m.group(1)}{new}{m.group(2)}')
+          sub('pyproject.toml',
+              r'(?m)^(version\s*=\s*")[^"]+(")',
+              lambda m: f'{m.group(1)}{new}{m.group(2)}')
+          for path in ('firefox-assets/bridge-page.js',
+                       'firefox-assets/bridge-isolated.js'):
+              sub(path, r"(version:\s*')[^']+(')",
+                  lambda m: f'{m.group(1)}{new}{m.group(2)}')
+          PY
+          python dev/write-fixtures.py \
+            "versions/$NEW_VERSION/chrome-src" \
+            "versions/$NEW_VERSION/firefox-ext"
+          git diff --stat | tee changes.txt
+
+      - name: Run the test suite against the new build
+        if: >-
+          steps.probe.outputs.update == 'true' &&
+          steps.pr.outputs.number == ''
+        env:
+          NEW_VERSION: ${{ steps.probe.outputs.latest }}
+        run: |
+          set -euo pipefail
+          rm -rf chrome-src firefox-ext
+          cp -r "versions/$NEW_VERSION/chrome-src" chrome-src
+          cp -r "versions/$NEW_VERSION/firefox-ext" firefox-ext
+          python -m unittest discover -s tests -p "test_*.py" -v
+          node tests/verify-build.mjs --skip-rebuild
+
+      - name: Build the pull request report
+        if: >-
+          steps.probe.outputs.update == 'true' &&
+          steps.pr.outputs.number == ''
         env:
           NEW_VERSION: ${{ steps.probe.outputs.latest }}
           CURRENT_VERSION: ${{ steps.probe.outputs.current }}
         run: |
           set -euo pipefail
           python - <<'PY' > report.md
+          import hashlib
           import json
           import os
+          import pathlib
+          import zipfile
 
           new = os.environ['NEW_VERSION']
           current = os.environ['CURRENT_VERSION']
@@ -207,7 +307,26 @@ jobs:
           analysis = record.get('analysis') or {}
           build = record.get('build') or {}
 
-          print(f'# SIH {new}: доступно обновление\n')
+          xpi = pathlib.Path(f'artifacts/upstream/steam_inventory_helper-{new}.xpi')
+          zip_path = pathlib.Path(f'artifacts/upstream/steam_inventory_helper-{new}.zip')
+          sums = pathlib.Path(f'artifacts/upstream/SHA256SUMS-{new}.txt')
+          with zipfile.ZipFile(xpi) as archive:
+              xpi_files = len(archive.namelist())
+          xpi_sha = hashlib.sha256(xpi.read_bytes()).hexdigest()
+          run_url = (f'{os.environ["GITHUB_SERVER_URL"]}/'
+                     f'{os.environ["GITHUB_REPOSITORY"]}/actions/runs/'
+                     f'{os.environ["GITHUB_RUN_ID"]}')
+
+          print(f'# SIH {new}: обновление порта (база {current})\n')
+          print('## Как одобрить\n')
+          print(f'- **Merge этого PR** — одобрить обновление. После merge workflow '
+                f'`Prepare release` создаст черновик релиза `v{new}` с XPI/ZIP; '
+                f'он станет публичным только после ручного **Publish release** '
+                f'(или удалите черновик, чтобы отказаться от релиза).')
+          print('- **Закрыть PR без merge** — отклонить обновление; новый PR для '
+                'этой версии автоматически создаваться не будет.\n')
+          print(f'- Ветка: `upstream/sih-{new}`.\n')
+          print('## Сборка\n')
           print(f'- Chrome Web Store: **{new}**')
           print(f'- Зафиксированная база (`.github/workflows/ci.yml`): **{current}**')
           print(f"- CRX: {record.get('size', 0):,} байт, "
@@ -218,51 +337,79 @@ jobs:
                 f"{build.get('files')} файлов, {build.get('bytes', 0):,} байт")
           print(f"- Профиль: `{analysis.get('profile')}`, "
                 f"статус: `{record.get('status')}`, "
-                f"ошибок: {len(build.get('errors', []))}\n")
+                f"ошибок: {len(build.get('errors', []))}")
+          print(f'- XPI: {xpi_files} файлов, {xpi.stat().st_size:,} байт, '
+                f'SHA-256 `{xpi_sha}`')
+          print(f'- ZIP: {zip_path.stat().st_size:,} байт')
+          print(f'- Артефакт запуска `sih-{new}-build`: [Actions run]({run_url})\n')
+          print('Артефакт содержит XPI, ZIP, `SHA256SUMS`, отчёт и `tree-diff`.\n')
+          print('## Изменения в репозитории\n')
+          print('```text')
+          print(open('changes.txt', encoding='utf-8', errors='replace').read().strip())
+          print('```\n')
           print('## Патчи\n')
           print('| Патч | Совпадений | Файлов |')
           print('|---|---:|---:|')
           for patch in analysis.get('patches', []):
               print(f"| `{patch['id']}` | {patch.get('matches', 0)} | "
                     f"{patch.get('files', 0)} |")
-          notes = f'versions/{new}/chrome-src/latestchanges/en.html'
-          if os.path.isfile(notes):
+          notes = pathlib.Path(f'versions/{new}/chrome-src/latestchanges/en.html')
+          if notes.is_file():
               print('\n## Изменения по версии (upstream latestchanges)\n')
               print('```html')
-              print(open(notes, encoding='utf-8', errors='replace').read().strip())
+              print(notes.read_text(encoding='utf-8', errors='replace').strip())
               print('```')
           print('\n## Compatibility report\n')
           print('```text')
           print(open('fetch.log', encoding='utf-8', errors='replace').read().strip())
           print('```\n')
-          print('## tree-diff\n')
+          print('## tree-diff относительно предыдущего эталона\n')
           print('```text')
           print(open('diff.txt', encoding='utf-8', errors='replace').read().strip())
           print('```')
           PY
-          cat report.md >> "$GITHUB_STEP_SUMMARY"
 
-      - name: Upload the update report
+      - name: Commit, push and open the pull request
         if: >-
           steps.probe.outputs.update == 'true' &&
-          steps.tracked.outputs.number == ''
-        uses: actions/upload-artifact@v7
-        with:
-          name: sih-update-${{ steps.probe.outputs.latest }}-report
-          path: report.md
-          retention-days: 30
-
-      - name: Open a tracking issue
-        if: >-
-          steps.probe.outputs.update == 'true' &&
-          steps.tracked.outputs.number == ''
+          steps.pr.outputs.number == ''
         env:
           GH_TOKEN: ${{ github.token }}
           NEW_VERSION: ${{ steps.probe.outputs.latest }}
           CURRENT_VERSION: ${{ steps.probe.outputs.current }}
+          BRANCH: upstream/sih-${{ steps.probe.outputs.latest }}
         run: |
           set -euo pipefail
-          url=$(gh issue create --repo "$GITHUB_REPOSITORY" \
-            --title "SIH $NEW_VERSION: доступно обновление (база $CURRENT_VERSION)" \
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git checkout -b "$BRANCH"
+          git add .github/workflows/ci.yml pyproject.toml \
+            firefox-assets/bridge-page.js firefox-assets/bridge-isolated.js \
+            tests/fixtures/chrome-src.sha256 tests/fixtures/firefox-ext.sha256
+          git commit -m "Port SIH $NEW_VERSION (baseline $CURRENT_VERSION)"
+          git push --force origin "$BRANCH"
+          url=$(gh pr create --repo "$GITHUB_REPOSITORY" \
+            --base main --head "$BRANCH" \
+            --title "SIH $NEW_VERSION: обновление порта (база $CURRENT_VERSION)" \
             --body-file report.md)
-          echo "Создан issue: $url" | tee -a "$GITHUB_STEP_SUMMARY"
+          echo "Открыт PR: $url" | tee -a "$GITHUB_STEP_SUMMARY"
+          if ! gh workflow run ci.yml --repo "$GITHUB_REPOSITORY" --ref "$BRANCH"; then
+            echo "::warning::не удалось запустить CI для ветки $BRANCH вручную; PR создан"
+          else
+            echo "CI запущен для ветки $BRANCH" | tee -a "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Upload the build, report and diff
+        if: >-
+          steps.probe.outputs.update == 'true' &&
+          steps.pr.outputs.number == ''
+        uses: actions/upload-artifact@v7
+        with:
+          name: sih-${{ steps.probe.outputs.latest }}-build
+          path: |
+            artifacts/upstream/steam_inventory_helper-${{ steps.probe.outputs.latest }}.xpi
+            artifacts/upstream/steam_inventory_helper-${{ steps.probe.outputs.latest }}.zip
+            artifacts/upstream/SHA256SUMS-${{ steps.probe.outputs.latest }}.txt
+            report.md
+            diff.txt
+          retention-days: 14

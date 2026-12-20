@@ -1,0 +1,205 @@
+name: Prepare release
+
+# Runs after an upstream update PR is merged (head branch upstream/sih-*).
+# Fetches the official Chrome Web Store package, builds the Firefox port and
+# XPI/ZIP, and creates a DRAFT GitHub release with the assets. Nothing becomes
+# public until a maintainer publishes the draft; deleting the draft rejects the
+# release.
+
+on:
+  pull_request:
+    types: [closed]
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'SIH version to prepare as a draft release'
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+concurrency:
+  group: prepare-release
+  cancel-in-progress: false
+
+env:
+  SIH_EXTENSION_ID: cmeakgjggjdlcpncigglobpjbkabhmjl
+  PYTHONDONTWRITEBYTECODE: '1'
+
+jobs:
+  prepare:
+    name: Build and create a draft release
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event.pull_request.merged == true &&
+       startsWith(github.event.pull_request.head.ref, 'upstream/sih-'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.12'
+
+      - name: Resolve the version
+        id: meta
+        env:
+          GH_TOKEN: ${{ github.token }}
+          INPUT_VERSION: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          if [ -n "$INPUT_VERSION" ]; then
+            version="${INPUT_VERSION#v}"
+          else
+            version=$(python - <<'PY'
+          import pathlib
+          import re
+
+          text = pathlib.Path('.github/workflows/ci.yml').read_text(encoding='utf-8')
+          match = re.search(r"SIH_VERSION:\s*['\"]?(\d+(?:\.\d+){1,3})", text)
+          if not match:
+              raise SystemExit('SIH_VERSION is not set in .github/workflows/ci.yml')
+          print(match.group(1))
+          PY
+          )
+          fi
+          python - "$version" <<'PY'
+          import re
+          import sys
+          from sih_firefox.version import ExtensionVersion
+
+          version = sys.argv[1]
+          if not re.fullmatch(r'\d+(?:\.\d+){1,3}', version):
+              raise SystemExit(f'invalid SIH version: {version!r}')
+          ExtensionVersion.parse(version)
+          PY
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "SIH $version" | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Check for an existing release or draft
+        id: existing
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.meta.outputs.version }}
+        run: |
+          set -euo pipefail
+          found=$(gh release view "v$VERSION" --repo "$GITHUB_REPOSITORY" \
+            --json isDraft,url --jq '[.isDraft,.url] | @tsv' 2>/dev/null || true)
+          if [ -n "$found" ]; then
+            IFS=$'\t' read -r draft url <<< "$found"
+            if [ "$draft" = "true" ]; then
+              echo "Черновик релиза v$VERSION уже существует: $url" \
+                | tee -a "$GITHUB_STEP_SUMMARY"
+            else
+              echo "Релиз v$VERSION уже опубликован: $url" \
+                | tee -a "$GITHUB_STEP_SUMMARY"
+            fi
+            echo "exists=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "exists=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Fetch and port the official package
+        if: steps.existing.outputs.exists != 'true'
+        env:
+          VERSION: ${{ steps.meta.outputs.version }}
+        run: |
+          set -euo pipefail
+          python -m sih_firefox fetch "$SIH_EXTENSION_ID" \
+            --version "$VERSION" --keep-build 2>&1 | tee fetch.log
+
+      - name: Create the draft release with XPI and ZIP
+        if: steps.existing.outputs.exists != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.meta.outputs.version }}
+        run: |
+          set -euo pipefail
+          python dev/mkxpi.py "versions/$VERSION/firefox-ext" \
+            "steam_inventory_helper-$VERSION.xpi"
+          cp "steam_inventory_helper-$VERSION.xpi" \
+            "steam_inventory_helper-$VERSION.zip"
+          sha256sum "steam_inventory_helper-$VERSION.xpi" \
+            "steam_inventory_helper-$VERSION.zip" \
+            > "SHA256SUMS-$VERSION.txt"
+          cat "SHA256SUMS-$VERSION.txt"
+          python - <<'PY' > notes.md
+          import hashlib
+          import html
+          import json
+          import os
+          import pathlib
+          import re
+          import zipfile
+
+          version = os.environ['VERSION']
+          history = json.load(open('versions/history.json', encoding='utf-8'))
+          record = next(v for v in history['versions'] if v['version'] == version)
+          analysis = record.get('analysis') or {}
+          build = record.get('build') or {}
+
+          xpi = pathlib.Path(f'steam_inventory_helper-{version}.xpi')
+          with zipfile.ZipFile(xpi) as archive:
+              manifest = json.loads(archive.read('manifest.json'))
+              xpi_files = len(archive.namelist())
+          assert manifest['version'] == version, manifest['version']
+          xpi_sha = hashlib.sha256(xpi.read_bytes()).hexdigest()
+
+          print(f'# Steam Inventory Helper {version} — Firefox port\n')
+          print(f'Автоматическая сборка официального пакета Chrome Web Store '
+                f'({record.get("size", 0):,} байт, SHA-256 '
+                f'`{record.get("sha256")}`): '
+                f'{analysis.get("source_files")} файлов исходника, '
+                f'{build.get("files")} файлов сборки, '
+                f'{len(analysis.get("patches", []))} патчей, '
+                f'ошибок: {len(build.get("errors", []))}.\n')
+          print('## Изменения в версии\n')
+          notes = pathlib.Path(
+              f'versions/{version}/chrome-src/latestchanges/en.html')
+          if notes.is_file():
+              markup = notes.read_text(encoding='utf-8', errors='replace')
+              found = False
+              for match in re.finditer(
+                      r'<b>(.*?)</b>|<li>(.*?)</li>', markup, re.S):
+                  if match.group(1):
+                      title = re.sub(r'<[^>]+>', '', match.group(1))
+                      print(f'\n**{html.unescape(title).strip()}**\n')
+                  else:
+                      item = re.sub(r'<[^>]+>', '', match.group(2))
+                      print(f'- {html.unescape(item).strip()}')
+                      found = True
+              if not found:
+                  print('_Изменения не указаны в пакете Chrome Web Store._')
+          else:
+              print('_Изменения не указаны в пакете Chrome Web Store._')
+          print('\n## Установка\n')
+          print('Временная (любой Firefox):\n')
+          print('1. `about:debugging#/runtime/this-firefox`')
+          print('2. «Load Temporary Add-on…» → `manifest.json` внутри XPI.\n')
+          print('Постоянная: Firefox Developer Edition / Nightly / ESR с '
+                '`xpinstall.signatures.required=false` → `about:addons` → '
+                '«Install Add-on From File…».\n')
+          print('## Файлы\n')
+          print(f'- `steam_inventory_helper-{version}.xpi` — сборка '
+                f'({xpi_files} файлов, {xpi.stat().st_size:,} байт, '
+                f'SHA-256 `{xpi_sha}`);')
+          print(f'- `steam_inventory_helper-{version}.zip` — тот же архив;')
+          print(f'- `SHA256SUMS-{version}.txt` — контрольные суммы.\n')
+          print('Это черновик (draft) релиза. Опубликуйте его, чтобы выпустить '
+                'релиз, или удалите черновик, чтобы отказаться.')
+          PY
+          url=$(gh release create "v$VERSION" --repo "$GITHUB_REPOSITORY" \
+            --draft --target "${{ github.event.repository.default_branch }}" \
+            --title "SIH $VERSION — Firefox port" \
+            --notes-file notes.md \
+            "steam_inventory_helper-$VERSION.xpi" \
+            "steam_inventory_helper-$VERSION.zip" \
+            "SHA256SUMS-$VERSION.txt")
+          echo "Черновик релиза v$VERSION создан: $url" \
+            | tee -a "$GITHUB_STEP_SUMMARY"
+          echo "Опубликуйте черновик (Publish release) для релиза или удалите его, чтобы отказаться." \
+            | tee -a "$GITHUB_STEP_SUMMARY"

@@ -1,13 +1,14 @@
-"""Regression against the pinned 2.15.2 reference build.
+"""Regression against the pinned upstream reference build.
 
 The reference is a SHA-256 snapshot, not the generated ``firefox-ext/``
-directory (which is ignored by Git): a fresh build must reproduce every one of
-its 1640 files byte for byte.  Set ``SIH_SKIP_SLOW_TESTS=1`` to skip the two
-full-tree checks while iterating.
+directory (which is ignored by Git): a fresh build of the pinned ``chrome-src``
+must reproduce every one of its files byte for byte.  Set
+``SIH_SKIP_SLOW_TESTS=1`` to skip the two full-tree checks while iterating.
 """
 
 from __future__ import annotations
 
+import json
 import os
 import tempfile
 import unittest
@@ -54,19 +55,19 @@ class ReferenceBuildTests(unittest.TestCase):
         expected = read_snapshot('chrome-src.sha256')
         actual = hash_tree(CHROME_SRC)
         self.assertEqual(actual, expected, describe(actual, expected))
-        self.assertEqual(len(actual), 1638)
 
-    def test_build_reproduces_the_2_15_2_reference(self):
+    def test_build_reproduces_the_reference(self):
         expected = read_snapshot('firefox-ext.sha256')
+        manifest = json.loads((CHROME_SRC / 'manifest.json').read_text(encoding='utf-8'))
+        expected_version = str(manifest['version'])
         with tempfile.TemporaryDirectory(prefix='sih-reference-') as temporary:
             output = Path(temporary) / 'firefox-ext'
             paths = make_paths(ROOT, CHROME_SRC, output)
             result = PortBuilder(logger=silent_logger()).build(paths)
             self.assertTrue(result.ok, result.errors)
-            self.assertEqual(str(result.version), '2.15.2')
+            self.assertEqual(str(result.version), expected_version)
             actual = hash_tree(output)
         self.assertEqual(actual, expected, describe(actual, expected))
-        self.assertEqual(len(actual), 1640)
 
 
 if __name__ == '__main__':

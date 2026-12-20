@@ -200,38 +200,7 @@ jobs:
               print(f'  ~ {relative}  {new[relative][0]}')
           PY
 
-      - name: Build XPI and ZIP
-        if: >-
-          steps.probe.outputs.update == 'true' &&
-          steps.pr.outputs.number == ''
-        env:
-          NEW_VERSION: ${{ steps.probe.outputs.latest }}
-        run: |
-          set -euo pipefail
-          mkdir -p artifacts/upstream
-          python dev/mkxpi.py "versions/$NEW_VERSION/firefox-ext" \
-            "artifacts/upstream/steam_inventory_helper-$NEW_VERSION.xpi"
-          cp "artifacts/upstream/steam_inventory_helper-$NEW_VERSION.xpi" \
-            "artifacts/upstream/steam_inventory_helper-$NEW_VERSION.zip"
-          (cd artifacts/upstream && sha256sum \
-            "steam_inventory_helper-$NEW_VERSION.xpi" \
-            "steam_inventory_helper-$NEW_VERSION.zip" \
-            > "SHA256SUMS-$NEW_VERSION.txt")
-          python - <<'PY'
-          import json
-          import os
-          import zipfile
-
-          version = os.environ['NEW_VERSION']
-          path = f'artifacts/upstream/steam_inventory_helper-{version}.xpi'
-          with zipfile.ZipFile(path) as archive:
-              manifest = json.loads(archive.read('manifest.json'))
-              files = len(archive.namelist())
-          assert manifest['version'] == version, manifest['version']
-          print(f'xpi: {files} files, version {version}')
-          PY
-
-      - name: Bump the pinned version and regenerate reference snapshots
+      - name: Bump the pinned version and rebuild the Firefox port
         if: >-
           steps.probe.outputs.update == 'true' &&
           steps.pr.outputs.number == ''
@@ -265,10 +234,46 @@ jobs:
               sub(path, r"(version:\s*')[^']+(')",
                   lambda m: f'{m.group(1)}{new}{m.group(2)}')
           PY
+          # The shim fallback version is part of the build: rebuild after the bump.
+          rm -rf "versions/$NEW_VERSION/firefox-ext"
+          python -m sih_firefox build \
+            --src "versions/$NEW_VERSION/chrome-src" \
+            --out "versions/$NEW_VERSION/firefox-ext"
           python dev/write-fixtures.py \
             "versions/$NEW_VERSION/chrome-src" \
             "versions/$NEW_VERSION/firefox-ext"
           git diff --stat | tee changes.txt
+
+      - name: Build XPI and ZIP
+        if: >-
+          steps.probe.outputs.update == 'true' &&
+          steps.pr.outputs.number == ''
+        env:
+          NEW_VERSION: ${{ steps.probe.outputs.latest }}
+        run: |
+          set -euo pipefail
+          mkdir -p artifacts/upstream
+          python dev/mkxpi.py "versions/$NEW_VERSION/firefox-ext" \
+            "artifacts/upstream/steam_inventory_helper-$NEW_VERSION.xpi"
+          cp "artifacts/upstream/steam_inventory_helper-$NEW_VERSION.xpi" \
+            "artifacts/upstream/steam_inventory_helper-$NEW_VERSION.zip"
+          (cd artifacts/upstream && sha256sum \
+            "steam_inventory_helper-$NEW_VERSION.xpi" \
+            "steam_inventory_helper-$NEW_VERSION.zip" \
+            > "SHA256SUMS-$NEW_VERSION.txt")
+          python - <<'PY'
+          import json
+          import os
+          import zipfile
+
+          version = os.environ['NEW_VERSION']
+          path = f'artifacts/upstream/steam_inventory_helper-{version}.xpi'
+          with zipfile.ZipFile(path) as archive:
+              manifest = json.loads(archive.read('manifest.json'))
+              files = len(archive.namelist())
+          assert manifest['version'] == version, manifest['version']
+          print(f'xpi: {files} files, version {version}')
+          PY
 
       - name: Run the test suite against the new build
         if: >-

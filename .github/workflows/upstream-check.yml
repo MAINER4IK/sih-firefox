@@ -92,10 +92,10 @@ jobs:
               parts.pop()
           latest = '.'.join(str(part) for part in parts)
 
-          ci = pathlib.Path('.github/workflows/ci.yml').read_text(encoding='utf-8')
-          pinned = re.search(r"SIH_VERSION:\s*['\"]?(\d+(?:\.\d+){1,3})", ci)
+          project = pathlib.Path('pyproject.toml').read_text(encoding='utf-8')
+          pinned = re.search(r'(?m)^version\s*=\s*"([^"]+)"', project)
           if not pinned:
-              sys.exit('SIH_VERSION is not set in .github/workflows/ci.yml')
+              sys.exit('project version is not set in pyproject.toml')
           current = pinned.group(1)
 
           update = ExtensionVersion.parse(latest) > ExtensionVersion.parse(current)
@@ -223,9 +223,6 @@ jobs:
                   raise SystemExit(f'{path}: expected 1 match for {pattern!r}, got {count}')
               p.write_text(updated, encoding='utf-8', newline='\n')
 
-          sub('.github/workflows/ci.yml',
-              r"(?m)^(\s*SIH_VERSION:\s*['\"]?)[^'\"\s]+(['\"]?\s*)$",
-              lambda m: f'{m.group(1)}{new}{m.group(2)}')
           sub('pyproject.toml',
               r'(?m)^(version\s*=\s*")[^"]+(")',
               lambda m: f'{m.group(1)}{new}{m.group(2)}')
@@ -333,7 +330,7 @@ jobs:
           print(f'- Ветка: `upstream/sih-{new}`.\n')
           print('## Сборка\n')
           print(f'- Chrome Web Store: **{new}**')
-          print(f'- Зафиксированная база (`.github/workflows/ci.yml`): **{current}**')
+          print(f'- Зафиксированная база (`pyproject.toml`): **{current}**')
           print(f"- CRX: {record.get('size', 0):,} байт, "
                 f"SHA-256 `{record.get('sha256')}`")
           print(f"- Исходник: {analysis.get('source_files')} файлов, "
@@ -388,7 +385,7 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git checkout -b "$BRANCH"
-          git add .github/workflows/ci.yml pyproject.toml \
+          git add pyproject.toml \
             firefox-assets/bridge-page.js firefox-assets/bridge-isolated.js \
             tests/fixtures/chrome-src.sha256 tests/fixtures/firefox-ext.sha256
           git commit -m "Port SIH $NEW_VERSION (baseline $CURRENT_VERSION)"

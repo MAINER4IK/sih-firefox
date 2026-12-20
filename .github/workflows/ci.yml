@@ -11,7 +11,6 @@ permissions:
 
 env:
   SIH_EXTENSION_ID: cmeakgjggjdlcpncigglobpjbkabhmjl
-  SIH_VERSION: '2.15.2'
   PYTHONDONTWRITEBYTECODE: '1'
 
 jobs:
@@ -44,11 +43,29 @@ jobs:
         with:
           node-version: '22'
 
+      - name: Resolve the pinned SIH version
+        id: version
+        run: |
+          version=$(python - <<'PY'
+          import pathlib
+          import re
+
+          text = pathlib.Path('pyproject.toml').read_text(encoding='utf-8')
+          match = re.search(r'(?m)^version\s*=\s*"([^"]+)"', text)
+          if not match:
+              raise SystemExit('project version is not set in pyproject.toml')
+          print(match.group(1))
+          PY
+          )
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "SIH_VERSION=$version" >> "$GITHUB_ENV"
+          echo "Pinned SIH version: $version"
+
       - name: Cache the upstream CRX
         uses: actions/cache@v6
         with:
           path: downloads
-          key: crx-${{ env.SIH_EXTENSION_ID }}-${{ env.SIH_VERSION }}
+          key: crx-${{ env.SIH_EXTENSION_ID }}-${{ steps.version.outputs.version }}
 
       - name: Fetch the official Chrome package
         run: |
@@ -63,7 +80,7 @@ jobs:
           manifest = pathlib.Path(f'versions/{version}/chrome-src/manifest.json')
           if not manifest.is_file():
               print(f'::error::versions/{version}/chrome-src is missing; the upstream release moved on. '
-                    f'Port the new version (docs/versions.md) and bump SIH_VERSION in this workflow.')
+                    f'Port the new version (docs/versions.md) and update version in pyproject.toml.')
               sys.exit(1)
           print('fetched', json.loads(manifest.read_text(encoding='utf-8'))['version'])
           PY

@@ -59,10 +59,10 @@ jobs:
           import pathlib
           import re
 
-          text = pathlib.Path('.github/workflows/ci.yml').read_text(encoding='utf-8')
-          match = re.search(r"SIH_VERSION:\s*['\"]?(\d+(?:\.\d+){1,3})", text)
+          text = pathlib.Path('pyproject.toml').read_text(encoding='utf-8')
+          match = re.search(r'(?m)^version\s*=\s*"([^"]+)"', text)
           if not match:
-              raise SystemExit('SIH_VERSION is not set in .github/workflows/ci.yml')
+              raise SystemExit('project version is not set in pyproject.toml')
           print(match.group(1))
           PY
           )

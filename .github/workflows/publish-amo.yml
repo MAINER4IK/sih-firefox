@@ -184,6 +184,7 @@ jobs:
           PY
           else
             echo "::notice::Chrome Web Store no longer serves SIH $VERSION; using the published GitHub release XPI."
+            rm -f versions/history.json
             rm -rf "$RUNNER_TEMP/sih-release"
             mkdir -p "$RUNNER_TEMP/sih-release"
             gh release download "v$VERSION" --repo "$GITHUB_REPOSITORY" \

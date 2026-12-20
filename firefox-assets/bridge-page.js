@@ -30,7 +30,7 @@
     manifest_version: 3,
     name: 'Steam Inventory Helper',
     short_name: 'SIH',
-    version: '2.15.2'
+    version: '2.15.3'
   };
 
   function isPlainObject(value) {

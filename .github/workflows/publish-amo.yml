@@ -18,6 +18,10 @@ on:
         description: 'SIH version to upload to addons.mozilla.org (must match pyproject.toml)'
         required: true
         type: string
+      source_ref:
+        description: 'Git ref (tag, branch or commit) to build from; default: the branch this workflow runs on'
+        required: false
+        type: string
 
 permissions:
   contents: read
@@ -40,7 +44,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
-          ref: ${{ github.event_name == 'release' && github.event.release.tag_name || github.ref }}
+          ref: ${{ github.event_name == 'release' && github.event.release.tag_name || inputs.source_ref || github.ref }}
       - uses: actions/setup-python@v7
         with:
           python-version: '3.12'
@@ -158,31 +162,65 @@ jobs:
       - name: Fetch and port the official package
         if: steps.amo.outputs.exists != 'true'
         env:
+          GH_TOKEN: ${{ github.token }}
           VERSION: ${{ steps.meta.outputs.version }}
         run: |
           set -euo pipefail
-          python -m sih_firefox fetch "$SIH_EXTENSION_ID" \
-            --version "$VERSION" --keep-build --verbose
           rm -rf firefox-ext
-          cp -r "versions/$VERSION/firefox-ext" firefox-ext
-          python - <<'PY'
+          if python -m sih_firefox fetch "$SIH_EXTENSION_ID" \
+              --version "$VERSION" --keep-build --verbose; then
+            cp -r "versions/$VERSION/firefox-ext" firefox-ext
+            python - "$VERSION" <<'PY'
+          import json
+          import os
+          import pathlib
+
+          version = os.environ['VERSION']
+          source = json.loads(pathlib.Path(
+              f'versions/{version}/chrome-src/manifest.json').read_text(encoding='utf-8'))
+          if source.get('version') != version:
+              raise SystemExit(f'fetched source version is {source.get("version")}, expected {version}')
+          print(f'chrome-src {source["version"]}')
+          PY
+          else
+            echo "::notice::Chrome Web Store no longer serves SIH $VERSION; using the published GitHub release XPI."
+            rm -rf "$RUNNER_TEMP/sih-release"
+            mkdir -p "$RUNNER_TEMP/sih-release"
+            gh release download "v$VERSION" --repo "$GITHUB_REPOSITORY" \
+              --pattern "steam_inventory_helper-$VERSION.xpi" \
+              --dir "$RUNNER_TEMP/sih-release"
+            python - "$RUNNER_TEMP/sih-release/steam_inventory_helper-$VERSION.xpi" "$VERSION" <<'PY'
+          import json
+          import pathlib
+          import sys
+          import zipfile
+
+          xpi = pathlib.Path(sys.argv[1])
+          version = sys.argv[2]
+          output = pathlib.Path('firefox-ext')
+          output.mkdir(parents=True, exist_ok=True)
+          with zipfile.ZipFile(xpi) as archive:
+              archive.extractall(output)
+              manifest = json.loads(archive.read('manifest.json'))
+          if manifest.get('version') != version:
+              raise SystemExit(f'release XPI version is {manifest.get("version")}, expected {version}')
+          print(f'release XPI {version} ({xpi.stat().st_size} bytes)')
+          PY
+          fi
+          python - "$VERSION" <<'PY'
           import json
           import os
           import pathlib
 
           version = os.environ['VERSION']
           expected_id = os.environ['SIH_ADDON_GUID']
-          source = json.loads(pathlib.Path(
-              f'versions/{version}/chrome-src/manifest.json').read_text(encoding='utf-8'))
           manifest = json.loads(pathlib.Path('firefox-ext/manifest.json').read_text(encoding='utf-8'))
-          if source.get('version') != version:
-              raise SystemExit(f'fetched source version is {source.get("version")}, expected {version}')
           if manifest.get('version') != version:
               raise SystemExit(f'ported manifest version is {manifest.get("version")}, expected {version}')
           gecko_id = manifest.get('browser_specific_settings', {}).get('gecko', {}).get('id')
           if gecko_id != expected_id:
               raise SystemExit(f'manifest gecko id is {gecko_id!r}, expected {expected_id!r}')
-          print(f'chrome-src {source["version"]}; firefox-ext {manifest["version"]} ({gecko_id})')
+          print(f'firefox-ext {manifest["version"]} ({gecko_id})')
           PY
 
       - name: Build the AMO package and source archive

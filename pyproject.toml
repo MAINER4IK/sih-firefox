@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "sih-firefox"
-version = "2.15.3"
+version = "2.15.4"
 description = "Reproducible Firefox MV3 port builder for Steam Inventory Helper."
 readme = "README.md"
 requires-python = ">=3.11"

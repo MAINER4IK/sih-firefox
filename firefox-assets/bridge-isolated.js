@@ -32,7 +32,7 @@
   }
   // Fallback only: chrome.runtime.getManifest() supplies the real values.
   try { manifest = chrome.runtime.getManifest(); } catch (e) {
-    manifest = { manifest_version: 3, name: 'Steam Inventory Helper', short_name: 'SIH', version: '2.15.3' };
+    manifest = { manifest_version: 3, name: 'Steam Inventory Helper', short_name: 'SIH', version: '2.15.4' };
   }
 
   function isPlainObject(value) {

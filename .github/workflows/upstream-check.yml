@@ -139,6 +139,7 @@ jobs:
           fi
 
       - name: Fetch and port the new release
+        id: fetch
         if: >-
           steps.probe.outputs.update == 'true' &&
           steps.pr.outputs.number == ''
@@ -148,13 +149,36 @@ jobs:
           set -euo pipefail
           python -m sih_firefox fetch "$SIH_EXTENSION_ID" \
             --version "$NEW_VERSION" --keep-build 2>&1 | tee fetch.log
+          # The update endpoint pads versions to four components and the probe
+          # strips trailing zeros (2.16.0.0 -> 2.16), while the port writes the
+          # source tree under the manifest version (2.16.0). Resolve the exact
+          # version from the downloaded manifest so every later path matches.
+          python - <<'PY' >> "$GITHUB_OUTPUT"
+          import json
+          import os
+          from pathlib import Path
+
+          from sih_firefox.version import ExtensionVersion
+
+          requested = ExtensionVersion.parse(os.environ['NEW_VERSION'])
+          found = []
+          for manifest in Path('versions').glob('*/chrome-src/manifest.json'):
+              version = ExtensionVersion.parse(
+                  json.loads(manifest.read_text(encoding='utf-8'))['version'])
+              if version == requested:
+                  found.append(str(version))
+          if len(found) != 1:
+              raise SystemExit(
+                  f'expected one fetched source tree for {requested}, found {found}')
+          print(f'version={found[0]}')
+          PY
 
       - name: Compare the source tree with the previous reference snapshot
         if: >-
           steps.probe.outputs.update == 'true' &&
           steps.pr.outputs.number == ''
         env:
-          NEW_VERSION: ${{ steps.probe.outputs.latest }}
+          NEW_VERSION: ${{ steps.fetch.outputs.version }}
         run: |
           set -euo pipefail
           python - <<'PY' | tee diff.txt
@@ -205,7 +229,7 @@ jobs:
           steps.probe.outputs.update == 'true' &&
           steps.pr.outputs.number == ''
         env:
-          NEW_VERSION: ${{ steps.probe.outputs.latest }}
+          NEW_VERSION: ${{ steps.fetch.outputs.version }}
         run: |
           set -euo pipefail
           python - <<'PY'
@@ -246,7 +270,7 @@ jobs:
           steps.probe.outputs.update == 'true' &&
           steps.pr.outputs.number == ''
         env:
-          NEW_VERSION: ${{ steps.probe.outputs.latest }}
+          NEW_VERSION: ${{ steps.fetch.outputs.version }}
         run: |
           set -euo pipefail
           mkdir -p artifacts/upstream
@@ -277,7 +301,7 @@ jobs:
           steps.probe.outputs.update == 'true' &&
           steps.pr.outputs.number == ''
         env:
-          NEW_VERSION: ${{ steps.probe.outputs.latest }}
+          NEW_VERSION: ${{ steps.fetch.outputs.version }}
         run: |
           set -euo pipefail
           rm -rf chrome-src firefox-ext
@@ -291,7 +315,7 @@ jobs:
           steps.probe.outputs.update == 'true' &&
           steps.pr.outputs.number == ''
         env:
-          NEW_VERSION: ${{ steps.probe.outputs.latest }}
+          NEW_VERSION: ${{ steps.fetch.outputs.version }}
           CURRENT_VERSION: ${{ steps.probe.outputs.current }}
         run: |
           set -euo pipefail
@@ -377,7 +401,7 @@ jobs:
           steps.pr.outputs.number == ''
         env:
           GH_TOKEN: ${{ github.token }}
-          NEW_VERSION: ${{ steps.probe.outputs.latest }}
+          NEW_VERSION: ${{ steps.fetch.outputs.version }}
           CURRENT_VERSION: ${{ steps.probe.outputs.current }}
           BRANCH: upstream/sih-${{ steps.probe.outputs.latest }}
         run: |
@@ -407,11 +431,11 @@ jobs:
           steps.pr.outputs.number == ''
         uses: actions/upload-artifact@v7
         with:
-          name: sih-${{ steps.probe.outputs.latest }}-build
+          name: sih-${{ steps.fetch.outputs.version }}-build
           path: |
-            artifacts/upstream/steam_inventory_helper-${{ steps.probe.outputs.latest }}.xpi
-            artifacts/upstream/steam_inventory_helper-${{ steps.probe.outputs.latest }}.zip
-            artifacts/upstream/SHA256SUMS-${{ steps.probe.outputs.latest }}.txt
+            artifacts/upstream/steam_inventory_helper-${{ steps.fetch.outputs.version }}.xpi
+            artifacts/upstream/steam_inventory_helper-${{ steps.fetch.outputs.version }}.zip
+            artifacts/upstream/SHA256SUMS-${{ steps.fetch.outputs.version }}.txt
             report.md
             diff.txt
           retention-days: 14
